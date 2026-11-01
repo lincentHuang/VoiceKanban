@@ -1,7 +1,7 @@
 import React, { useRef, useState } from "react";
 import { Loader2, Upload, RectangleHorizontal, RectangleVertical, Square, Minus } from "lucide-react";
 import { CoverAspectRatio, TRELLO_COLUMN_COLORS } from "@/core/types/task";
-import { uploadFile } from "@/core/utils/uploadUtils";
+import { UploadError, uploadFile } from "@/core/utils/uploadUtils";
 
 const GRADIENTS = [
   { name: "日落暖陽", value: "linear-gradient(135deg, #ff7e5f 0%, #feb47b 100%)" },
@@ -32,6 +32,7 @@ export const EditTaskCoverPickerModal: React.FC<Props> = ({
   isOpen, coverColor, coverAspectRatio, onClose, onSelectRatio, onApplyCover, onRemoveCover,
 }) => {
   const [isUploading, setIsUploading] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   if (!isOpen) return null;
 
@@ -40,9 +41,13 @@ export const EditTaskCoverPickerModal: React.FC<Props> = ({
     if (file) {
       try {
         setIsUploading(true);
+        setUploadError(null);
         const res = await uploadFile(file, file.name, "covers");
         onApplyCover(res.url);
-      } catch (err) { console.error("Cover upload error:", err); }
+      } catch (err) {
+        console.error("Cover upload error:", err);
+        setUploadError(err instanceof UploadError ? err.message : "封面上傳失敗，請稍後重試");
+      }
       finally { setIsUploading(false); e.target.value = ""; }
     }
   };
@@ -55,6 +60,7 @@ export const EditTaskCoverPickerModal: React.FC<Props> = ({
           <span className="text-xs font-bold text-slate-800 dark:text-slate-100">設定卡片封面與比例</span>
           <button onClick={onClose} className="text-slate-400 hover:text-slate-600 p-1">✕</button>
         </div>
+        {uploadError && <p className="text-[11px] font-semibold text-rose-600 dark:text-rose-400">⚠️ {uploadError}</p>}
 
         <div>
           <span className="text-[11px] font-semibold text-slate-500 block mb-1">封面比例與版型</span>

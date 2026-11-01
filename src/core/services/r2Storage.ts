@@ -1,4 +1,5 @@
-import { S3Client, PutObjectCommand } from "@aws-sdk/client-s3";
+import { S3Client, PutObjectCommand, ListObjectsV2Command } from "@aws-sdk/client-s3";
+import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 
 /**
  * Server-side Cloudflare R2 Client & Helper Utilities
@@ -59,6 +60,19 @@ export interface UploadResult {
   type: string;
 }
 
+function buildObjectKey(fileName: string, folder: string): string {
+  const timestamp = Date.now();
+  const randomSuffix = Math.random().toString(36).substring(2, 8);
+  const cleanName = fileName.replace(/[^a-zA-Z0-9._-]/g, "_");
+  return `${folder}/${timestamp}-${randomSuffix}-${cleanName}`;
+}
+
+function buildPublicUrl(key: string): string {
+  const config = getR2Config();
+  const publicUrl = config.publicUrl || `https://${config.bucketName}.${config.accountId}.r2.cloudflarestorage.com`;
+  return `${publicUrl}/${key}`;
+}
+
 /**
  * Upload a file buffer directly to Cloudflare R2
  */
@@ -75,11 +89,7 @@ export async function uploadToR2(
     throw new Error("Cloudflare R2 is not configured on the server");
   }
 
-  // Generate safe unique key
-  const timestamp = Date.now();
-  const randomSuffix = Math.random().toString(36).substring(2, 8);
-  const cleanName = fileName.replace(/[^a-zA-Z0-9._-]/g, "_");
-  const key = `${folder}/${timestamp}-${randomSuffix}-${cleanName}`;
+  const key = buildObjectKey(fileName, folder);
 
   const command = new PutObjectCommand({
     Bucket: config.bucketName,
@@ -90,15 +100,81 @@ export async function uploadToR2(
 
   await client.send(command);
 
-  // Construct public CDN URL
-  const publicUrl = config.publicUrl || `https://${config.bucketName}.${config.accountId}.r2.cloudflarestorage.com`;
-  const fileUrl = `${publicUrl}/${key}`;
-
   return {
-    url: fileUrl,
+    url: buildPublicUrl(key),
     key,
     size: fileBuffer.length,
     name: fileName,
     type: contentType,
   };
+}
+
+const PRESIGNED_URL_TTL_SEC = 10 * 60;
+
+export interface PresignedUpload {
+  uploadUrl: string;
+  url: string;
+  key: string;
+}
+
+/**
+ * Creates a short-lived URL the browser can PUT one file to, bypassing Vercel's 4.5MB body
+ * limit. Length and type are part of the signature, so the holder of this URL cannot store
+ * anything larger or of a different type than the server approved.
+ */
+export async function createPresignedUpload(
+  fileName: string,
+  contentType: string,
+  size: number,
+  folder: string = "uploads"
+): Promise<PresignedUpload> {
+  const config = getR2Config();
+  const client = getR2Client();
+
+  if (!client || !config.bucketName) {
+    throw new Error("Cloudflare R2 is not configured on the server");
+  }
+
+  const key = buildObjectKey(fileName, folder);
+  const command = new PutObjectCommand({
+    Bucket: config.bucketName,
+    Key: key,
+    ContentType: contentType,
+    ContentLength: size,
+  });
+  const uploadUrl = await getSignedUrl(client, command, {
+    expiresIn: PRESIGNED_URL_TTL_SEC,
+    signableHeaders: new Set(["content-length", "content-type"]),
+  });
+
+  return { uploadUrl, url: buildPublicUrl(key), key };
+}
+
+const BUCKET_USAGE_TTL_MS = 60 * 60 * 1000;
+let cachedBucketUsage: { bytes: number; expiresAt: number } | null = null;
+
+/** Total bytes stored in the bucket. Listing costs R2 operations, so the answer is cached. */
+export async function getBucketUsageBytes(): Promise<number> {
+  if (cachedBucketUsage && cachedBucketUsage.expiresAt > Date.now()) {
+    return cachedBucketUsage.bytes;
+  }
+
+  const config = getR2Config();
+  const client = getR2Client();
+  if (!client || !config.bucketName) {
+    throw new Error("Cloudflare R2 is not configured on the server");
+  }
+
+  let bytes = 0;
+  let ContinuationToken: string | undefined;
+  do {
+    const page = await client.send(
+      new ListObjectsV2Command({ Bucket: config.bucketName, ContinuationToken })
+    );
+    bytes += (page.Contents || []).reduce((sum, object) => sum + (object.Size || 0), 0);
+    ContinuationToken = page.NextContinuationToken;
+  } while (ContinuationToken);
+
+  cachedBucketUsage = { bytes, expiresAt: Date.now() + BUCKET_USAGE_TTL_MS };
+  return bytes;
 }

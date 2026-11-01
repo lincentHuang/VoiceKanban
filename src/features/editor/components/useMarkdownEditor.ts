@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from "react";
-import { uploadFile } from "@/core/utils/uploadUtils";
+import { UploadError, uploadFile } from "@/core/utils/uploadUtils";
 
 export function useMarkdownEditor(
   value: string,
@@ -9,6 +9,7 @@ export function useMarkdownEditor(
   const [isEditing, setIsEditing] = useState(false);
   const [draftValue, setDraftValue] = useState(value);
   const [isCompressing, setIsCompressing] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => { setDraftValue(value); }, [value]);
@@ -45,14 +46,20 @@ export function useMarkdownEditor(
     }, 0);
   };
 
+  const reportUploadError = (err: unknown) => {
+    console.error("Image upload error:", err);
+    setUploadError(err instanceof UploadError ? err.message : "圖片上傳失敗，請稍後重試");
+  };
+
   const handleImageFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
       try {
         setIsCompressing(true);
+        setUploadError(null);
         const res = await uploadFile(file, file.name, "editor");
         insertText(`\n![${file.name.replace(/[\[\]]/g, "")}](${res.url})\n`);
-      } catch (err) { console.error("Image upload error:", err); }
+      } catch (err) { reportUploadError(err); }
       finally { setIsCompressing(false); e.target.value = ""; }
     }
   };
@@ -66,9 +73,10 @@ export function useMarkdownEditor(
           e.preventDefault();
           try {
             setIsCompressing(true);
+            setUploadError(null);
             const res = await uploadFile(file, `screenshot-${Date.now()}.png`, "editor");
             insertText(`\n![貼上的截圖](${res.url})\n`);
-          } catch (err) { console.error("Paste image error:", err); }
+          } catch (err) { reportUploadError(err); }
           finally { setIsCompressing(false); }
           break;
         }
@@ -77,7 +85,7 @@ export function useMarkdownEditor(
   };
 
   return {
-    isEditing, setIsEditing, draftValue, setDraftValue, isCompressing, textareaRef,
+    isEditing, setIsEditing, draftValue, setDraftValue, isCompressing, uploadError, textareaRef,
     handleSaveEdit, insertText, handleImageFileChange, handlePaste,
   };
 }

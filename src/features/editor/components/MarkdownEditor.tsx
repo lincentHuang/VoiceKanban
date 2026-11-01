@@ -39,6 +39,7 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
       {editor.isEditing ? (
         <div className="rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/90 shadow-xs overflow-hidden animate-in fade-in duration-150">
           <EditorToolbar isCompressing={editor.isCompressing} onInsertText={editor.insertText} onImageFileChange={editor.handleImageFileChange} />
+          {editor.uploadError && <p className="px-3.5 pt-2 text-[11px] font-semibold text-rose-600 dark:text-rose-400">⚠️ {editor.uploadError}</p>}
           <textarea
             ref={editor.textareaRef}
             rows={6}
