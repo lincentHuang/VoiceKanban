@@ -222,8 +222,9 @@ export function useColumnActions({
   const transfer = (targetBoardId: string, mode: ColumnTransferMode) => {
     onCloseMenu();
     void transferColumnToBoard(columnId, targetBoardId, mode).then((newColumnId) => {
-      if (!newColumnId) return;
-      // 跳到目標看板並捲到新列表（它排在最後，手機上一定在畫面外），讓人直接看到落在哪裡
+      // 移動後留在原本的看板，不切換畫面
+      if (!newColumnId || mode === "move") return;
+      // 複製時原看板看不出變化，所以跳到目標看板並捲到新列表（它排在最後，手機上一定在畫面外），讓人直接看到落在哪裡
       setActiveBoardId(targetBoardId);
       requestAnimationFrame(() => {
         document
