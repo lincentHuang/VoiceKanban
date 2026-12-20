@@ -18,7 +18,7 @@ const CalendarView = dynamic(
 export const BoardCanvasContainer: React.FC = () => {
   const store = useKanbanStore();
   const {
-    boards, activeBoardId, setActiveBoardId, createBoard, viewMode, setViewMode,
+    boards, activeBoardId, setActiveBoardId, reorderBoards, createBoard, viewMode, setViewMode,
     priorityFilter, setPriorityFilter, tagFilter, setTagFilter, isMultiSelectMode,
     setIsMultiSelectMode, selectedTaskIds, tasks, setIsBoardManagerOpen, setIsJoinBoardModalOpen,
     openCollectionBoard,
@@ -61,7 +61,7 @@ export const BoardCanvasContainer: React.FC = () => {
         boards={boards} activeBoard={activeBoard} isCompact={isCompact} viewMode={viewMode}
         tagFilter={tagFilter} priorityFilter={priorityFilter} isMultiSelectMode={isMultiSelectMode}
         selectedTaskCount={selectedTaskIds.length} allTags={allTags} totalTaskCount={boardTasks.length}
-        onSelectBoard={setActiveBoardId} onCreateBoard={(name) => createBoard(name, "📌")}
+        onSelectBoard={setActiveBoardId} onReorderBoards={reorderBoards} onCreateBoard={(name) => createBoard(name, "📌")}
         onOpenJoinModal={() => setIsJoinBoardModalOpen(true)} onSetViewMode={setViewMode}
         onSetTagFilter={setTagFilter} onTogglePriorityFilter={() => setPriorityFilter(priorityFilter === "high" ? "all" : "high")}
         onToggleMultiSelect={() => setIsMultiSelectMode(!isMultiSelectMode)}

@@ -1,6 +1,7 @@
 import { doc, getDoc, setDoc, onSnapshot, runTransaction, Unsubscribe } from "firebase/firestore";
 import { Task, Board } from "../types/task";
 import { SyncStatus } from "../types/auth";
+import { BoardOrder, newerBoardOrder, sortBoardsByOrder } from "../utils/boardOrder";
 import { getFirebaseDb, isFirebaseConfigured } from "./firebase";
 
 export interface SyncResult {
@@ -11,6 +12,7 @@ export interface SyncResult {
   boards?: Board[];
   tasks?: Task[];
   activeBoardId?: string;
+  boardOrder?: BoardOrder | null;
 }
 
 /**
@@ -221,7 +223,8 @@ export class DatabaseSyncEngine {
     boards: Board[],
     activeBoardId?: string,
     deletedTaskIds: Record<string, string> = {},
-    deletedBoardIds: Record<string, string> = {}
+    deletedBoardIds: Record<string, string> = {},
+    boardOrder: BoardOrder | null = null
   ): Promise<SyncResult> {
     const isCloud = isFirebaseConfigured();
     const now = new Date().toISOString();
@@ -240,7 +243,7 @@ export class DatabaseSyncEngine {
         try {
           localStorage.setItem(
             `vk_cloud_user_${userId}`,
-            JSON.stringify({ userId, boards, tasks, activeBoardId, updatedAt: now })
+            JSON.stringify({ userId, boards, tasks, activeBoardId, boardOrder, updatedAt: now })
           );
         } catch {}
       }
@@ -282,8 +285,10 @@ export class DatabaseSyncEngine {
         const mergedTasks = mergeTasksByUpdatedAt(remoteTasks, tasks).filter(
           (t) => !mergedDeletedTaskIds[t.id]
         );
-        const mergedBoards = mergeBoardsPreferLocal(remoteBoards, boards).filter(
-          (b) => !mergedDeletedBoardIds[b.id]
+        const mergedBoardOrder = newerBoardOrder(remoteData?.boardOrder, boardOrder);
+        const mergedBoards = sortBoardsByOrder(
+          mergeBoardsPreferLocal(remoteBoards, boards).filter((b) => !mergedDeletedBoardIds[b.id]),
+          mergedBoardOrder
         );
         const mergedActiveBoardId =
           activeBoardId || remoteData?.activeBoardId || mergedBoards[0]?.id || "board-work";
@@ -295,13 +300,19 @@ export class DatabaseSyncEngine {
             boards: serializeBoards(mergedBoards),
             tasks: serializeTasks(mergedTasks),
             activeBoardId: mergedActiveBoardId,
+            boardOrder: mergedBoardOrder,
             deletedTaskIds: mergedDeletedTaskIds,
             deletedBoardIds: mergedDeletedBoardIds,
             updatedAt: now,
           })
         );
 
-        return { boards: mergedBoards, tasks: mergedTasks, activeBoardId: mergedActiveBoardId };
+        return {
+          boards: mergedBoards,
+          tasks: mergedTasks,
+          activeBoardId: mergedActiveBoardId,
+          boardOrder: mergedBoardOrder,
+        };
       });
 
       // Also update local cloud cache
@@ -321,6 +332,7 @@ export class DatabaseSyncEngine {
         boards: merged.boards,
         tasks: merged.tasks,
         activeBoardId: merged.activeBoardId,
+        boardOrder: merged.boardOrder,
       };
     } catch (error: any) {
       console.error("Firestore sync error:", error);
@@ -338,7 +350,7 @@ export class DatabaseSyncEngine {
    */
   public async fetchUserDataFromCloud(
     userId: string
-  ): Promise<{ boards: Board[]; tasks: Task[]; activeBoardId?: string } | null> {
+  ): Promise<{ boards: Board[]; tasks: Task[]; activeBoardId?: string; boardOrder?: BoardOrder | null } | null> {
     if (!userId || userId.startsWith("guest-") || userId.startsWith("guest_")) {
       return null;
     }
@@ -353,12 +365,13 @@ export class DatabaseSyncEngine {
 
           if (snapshot.exists()) {
             const data = snapshot.data();
-            const boards = deserializeBoards(data.boards);
+            const boards = sortBoardsByOrder(deserializeBoards(data.boards), data.boardOrder);
             const tasks = deserializeTasks(data.tasks);
             return {
               boards,
               tasks,
               activeBoardId: data.activeBoardId || (boards && boards[0]?.id) || "board-work",
+              boardOrder: data.boardOrder || null,
             };
           }
         }
@@ -374,9 +387,10 @@ export class DatabaseSyncEngine {
         if (raw) {
           const parsed = JSON.parse(raw);
           return {
-            boards: deserializeBoards(parsed.boards),
+            boards: sortBoardsByOrder(deserializeBoards(parsed.boards), parsed.boardOrder),
             tasks: deserializeTasks(parsed.tasks),
             activeBoardId: parsed.activeBoardId || "board-work",
+            boardOrder: parsed.boardOrder || null,
           };
         }
       } catch {}
@@ -392,13 +406,15 @@ export class DatabaseSyncEngine {
     userId: string,
     localTasks: Task[],
     localBoards: Board[],
-    localActiveBoardId?: string
-  ): Promise<{ boards: Board[]; tasks: Task[]; activeBoardId?: string }> {
+    localActiveBoardId?: string,
+    localBoardOrder: BoardOrder | null = null
+  ): Promise<{ boards: Board[]; tasks: Task[]; activeBoardId?: string; boardOrder?: BoardOrder | null }> {
     if (!isFirebaseConfigured() || !userId || userId === "guest-user") {
       return {
         boards: localBoards,
         tasks: localTasks,
         activeBoardId: localActiveBoardId,
+          boardOrder: localBoardOrder,
       };
     }
 
@@ -409,6 +425,7 @@ export class DatabaseSyncEngine {
           boards: localBoards,
           tasks: localTasks,
           activeBoardId: localActiveBoardId,
+          boardOrder: localBoardOrder,
         };
       }
 
@@ -424,6 +441,7 @@ export class DatabaseSyncEngine {
             boards: serializeBoards(localBoards),
             tasks: serializeTasks(localTasks),
             activeBoardId: localActiveBoardId || "board-work",
+            boardOrder: localBoardOrder,
             updatedAt: new Date().toISOString(),
           })
         );
@@ -431,6 +449,7 @@ export class DatabaseSyncEngine {
           boards: localBoards,
           tasks: localTasks,
           activeBoardId: localActiveBoardId,
+          boardOrder: localBoardOrder,
         };
       }
 
@@ -446,7 +465,9 @@ export class DatabaseSyncEngine {
           boardMap.set(b.id, b);
         }
       });
-      const mergedBoards = Array.from(boardMap.values());
+      // Like the boards themselves, an order already saved to the account beats the guest's
+      const boardOrder: BoardOrder | null = remoteData.boardOrder || localBoardOrder;
+      const mergedBoards = sortBoardsByOrder(Array.from(boardMap.values()), boardOrder);
 
       // Merge Tasks by ID (latest updatedAt wins)
       const mergedTasks = mergeTasksByUpdatedAt(remoteTasks, localTasks);
@@ -462,6 +483,7 @@ export class DatabaseSyncEngine {
           boards: serializeBoards(mergedBoards),
           tasks: serializeTasks(mergedTasks),
           activeBoardId,
+          boardOrder,
           updatedAt: new Date().toISOString(),
         })
       );
@@ -470,6 +492,7 @@ export class DatabaseSyncEngine {
         boards: mergedBoards,
         tasks: mergedTasks,
         activeBoardId,
+        boardOrder,
       };
     } catch (error) {
       console.warn("Auto-merge failed, falling back to local:", error);
@@ -477,6 +500,7 @@ export class DatabaseSyncEngine {
         boards: localBoards,
         tasks: localTasks,
         activeBoardId: localActiveBoardId,
+          boardOrder: localBoardOrder,
       };
     }
   }
@@ -486,7 +510,7 @@ export class DatabaseSyncEngine {
    */
   public subscribeToUserData(
     userId: string,
-    onUpdate: (data: { boards: Board[]; tasks: Task[]; activeBoardId?: string }) => void,
+    onUpdate: (data: { boards: Board[]; tasks: Task[]; activeBoardId?: string; boardOrder?: BoardOrder | null }) => void,
     onError?: (error: any) => void
   ): () => void {
     // Unsubscribe existing listener if any
@@ -511,6 +535,7 @@ export class DatabaseSyncEngine {
             boards: deserializeBoards(data.boards),
             tasks: deserializeTasks(data.tasks),
             activeBoardId: data.activeBoardId,
+            boardOrder: data.boardOrder || null,
           });
         }
       },

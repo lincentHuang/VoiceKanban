@@ -19,6 +19,7 @@ interface Props {
   allTags: string[];
   totalTaskCount: number;
   onSelectBoard: (boardId: string) => void;
+  onReorderBoards: (orderedIds: string[]) => void;
   onCreateBoard: (name: string) => void;
   onOpenJoinModal: () => void;
   onSetViewMode: (mode: ViewMode) => void;
@@ -34,7 +35,7 @@ interface Props {
 
 export const BoardCanvasHeader: React.FC<Props> = ({
   boards, activeBoard, isCompact, viewMode, tagFilter, priorityFilter, isMultiSelectMode,
-  selectedTaskCount, allTags, totalTaskCount, onSelectBoard, onCreateBoard, onOpenJoinModal,
+  selectedTaskCount, allTags, totalTaskCount, onSelectBoard, onReorderBoards, onCreateBoard, onOpenJoinModal,
   onSetViewMode, onSetTagFilter, onTogglePriorityFilter, onToggleMultiSelect, onOpenBoardManager,
   showPasteLink = false, onOpenCollection,
 }) => {
@@ -56,6 +57,7 @@ export const BoardCanvasHeader: React.FC<Props> = ({
           onToggle={() => { const s = isBoardOpen; closeAll(); setIsBoardOpen(!s); }}
           onClose={() => setIsBoardOpen(false)}
           onSelectBoard={(id) => { onSelectBoard(id); setIsBoardOpen(false); }}
+          onReorderBoards={onReorderBoards}
           onCreateBoard={onCreateBoard} onOpenJoinModal={onOpenJoinModal}
           onOpenCollection={onOpenCollection ? () => { onOpenCollection(); setIsBoardOpen(false); } : undefined}
         />

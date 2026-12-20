@@ -4,7 +4,7 @@ import React, { useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { Board } from "@/core/types/task";
 import { useClickOutside } from "@/core/hooks/useClickOutside";
-import { BoardSwitcherItem } from "./BoardSwitcherItem";
+import { BoardSwitcherList } from "./BoardSwitcherList";
 import { BoardSwitcherAddForm } from "./BoardSwitcherAddForm";
 
 interface Props {
@@ -14,13 +14,14 @@ interface Props {
   onToggle: () => void;
   onClose: () => void;
   onSelectBoard: (boardId: string) => void;
+  onReorderBoards: (orderedIds: string[]) => void;
   onCreateBoard: (name: string) => void;
   onOpenJoinModal: () => void;
   onOpenCollection?: () => void;
 }
 
 export const BoardSwitcherMenu: React.FC<Props> = ({
-  boards, activeBoard, isOpen, onToggle, onClose, onSelectBoard, onCreateBoard, onOpenJoinModal, onOpenCollection,
+  boards, activeBoard, isOpen, onToggle, onClose, onSelectBoard, onReorderBoards, onCreateBoard, onOpenJoinModal, onOpenCollection,
 }) => {
   const [isPrompt, setIsPrompt] = useState(false);
   const [newName, setNewName] = useState("");
@@ -51,19 +52,15 @@ export const BoardSwitcherMenu: React.FC<Props> = ({
         <div className="absolute top-full left-0 mt-1.5 w-64 backdrop-blur-2xl bg-white/95 dark:bg-slate-900/95 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl py-2 z-50 animate-in fade-in zoom-in-95 duration-100">
           <div className="px-3 py-1 flex items-center justify-between text-[11px] font-bold text-slate-400 uppercase tracking-wider">
             <span>切換看板</span>
-            <span className="text-[10px] lowercase text-slate-400 font-normal">{boards.length} 個看板</span>
+            <span className="text-[10px] lowercase text-slate-400 font-normal">{boards.length > 1 ? "拖曳 ⋮⋮ 調整順序" : "1 個看板"}</span>
           </div>
 
-          <div className="max-h-60 overflow-y-auto custom-scrollbar my-1">
-            {boards.map((b) => (
-              <BoardSwitcherItem
-                key={b.id}
-                board={b}
-                isActive={b.id === activeBoard?.id}
-                onSelect={() => onSelectBoard(b.id)}
-              />
-            ))}
-          </div>
+          <BoardSwitcherList
+            boards={boards}
+            activeBoardId={activeBoard?.id}
+            onSelectBoard={onSelectBoard}
+            onReorderBoards={onReorderBoards}
+          />
 
           {onOpenCollection && (
             <button

@@ -6,6 +6,7 @@ import { BYOKConfig } from "../types/user";
 import { UserSession, SyncState, AuthProvider } from "../types/auth";
 import { INITIAL_BOARDS, INITIAL_TASKS } from "../services/mockData";
 import { generateOrderKeyBetween, initialOrderKey } from "../utils/lexorank";
+import { BoardOrder, newerBoardOrder, sortBoardsByOrder } from "../utils/boardOrder";
 import { GUEST_USER } from "../services/guestUser";
 import { getUserRole, canUserEdit } from "@/features/collaboration/utils/roles";
 import { NotificationItem, ActivityPayload, NotificationActionType } from "@/features/notifications/types";
@@ -29,6 +30,16 @@ import type { ImportedTaskDraft } from "@/features/kanban/utils/columnMarkdownIm
 const loadAuth = () => import("../services/authService");
 const loadSync = () => import("../services/syncService");
 const loadCollab = () => import("@/features/collaboration/services/collaborationService");
+
+/** Takes the cloud's boards, keeping a reorder made on this device that hasn't been synced yet. */
+function adoptRemoteBoards(
+  local: { boards: Board[]; boardOrder: BoardOrder | null },
+  remote: { boards?: Board[]; boardOrder?: BoardOrder | null }
+) {
+  const boardOrder = newerBoardOrder(remote.boardOrder, local.boardOrder);
+  const boards = remote.boards && remote.boards.length > 0 ? remote.boards : local.boards;
+  return { boards: sortBoardsByOrder(boards, boardOrder), boardOrder };
+}
 
 interface KanbanStoreState {
   // Notifications
@@ -111,6 +122,9 @@ interface KanbanStoreState {
   createBoard: (name: string, icon?: string, description?: string) => void;
   updateBoard: (boardId: string, partial: Partial<Pick<Board, "name" | "icon" | "description" | "background">>) => void;
   deleteBoard: (boardId: string) => void;
+  /** The user's saved board order; null until they first reorder. `boards` is already kept in this order. */
+  boardOrder: BoardOrder | null;
+  reorderBoards: (orderedIds: string[]) => void;
   deletingBoardId: string | null;
   setDeletingBoardId: (id: string | null) => void;
   getActiveBoardColumns: () => Column[];
@@ -318,6 +332,7 @@ export const useKanbanStore = create<KanbanStoreState>()(
         const localTasks = get().tasks;
         const localBoards = get().boards;
         const currentBoardId = get().activeBoardId;
+        const localBoardOrder = get().boardOrder;
 
         if (session && session.provider !== "guest" && session.id !== "guest-user") {
           // Auto-merge guest data to cloud
@@ -325,7 +340,8 @@ export const useKanbanStore = create<KanbanStoreState>()(
             session.id,
             localTasks,
             localBoards,
-            currentBoardId
+            currentBoardId,
+            localBoardOrder
           );
           set({
             userSession: session,
@@ -333,6 +349,7 @@ export const useKanbanStore = create<KanbanStoreState>()(
             isAuthModalOpen: false,
             tasks: merged.tasks,
             boards: merged.boards,
+            boardOrder: merged.boardOrder || null,
             activeBoardId: merged.activeBoardId || currentBoardId,
           });
 
@@ -340,7 +357,7 @@ export const useKanbanStore = create<KanbanStoreState>()(
           syncEngine.subscribeToUserData(session.id, (remoteData) => {
             if (remoteData) {
               set((state) => ({
-                boards: remoteData.boards && remoteData.boards.length > 0 ? remoteData.boards : state.boards,
+                ...adoptRemoteBoards(state, remoteData),
                 tasks: remoteData.tasks || state.tasks,
                 activeBoardId: remoteData.activeBoardId || state.activeBoardId,
                 syncState: {
@@ -360,7 +377,8 @@ export const useKanbanStore = create<KanbanStoreState>()(
       login: async (provider, email, password, displayName, isRegister) => {
         const [{ loginWithProvider }, { syncEngine }] = await Promise.all([loadAuth(), loadSync()]);
         const session = await loginWithProvider(provider, email, password, displayName, isRegister);
-        set({ userSession: session, isAuthModalOpen: false, isBindModalOpen: false });
+        // 登入後以帳號資料為準，訪客或前一個帳號的看板順序不帶過來
+        set({ userSession: session, boardOrder: null, isAuthModalOpen: false, isBindModalOpen: false });
 
         if (session && session.provider !== "guest" && !session.id.startsWith("guest")) {
           // 資料庫為主 (Database is Source of Truth): 登入時直接拉回資料庫的全部最新資料
@@ -371,6 +389,7 @@ export const useKanbanStore = create<KanbanStoreState>()(
             set({
               tasks: cloudData.tasks || [],
               boards: cloudData.boards && cloudData.boards.length > 0 ? cloudData.boards : INITIAL_BOARDS,
+              boardOrder: cloudData.boardOrder || null,
               activeBoardId: cloudData.activeBoardId || (cloudData.boards && cloudData.boards[0]?.id) || "board-work",
               syncState: {
                 status: "synced",
@@ -407,7 +426,7 @@ export const useKanbanStore = create<KanbanStoreState>()(
           syncEngine.subscribeToUserData(session.id, (remoteData) => {
             if (remoteData) {
               set((state) => ({
-                boards: remoteData.boards && remoteData.boards.length > 0 ? remoteData.boards : state.boards,
+                ...adoptRemoteBoards(state, remoteData),
                 tasks: remoteData.tasks || [],
                 activeBoardId: remoteData.activeBoardId || state.activeBoardId,
                 syncState: {
@@ -429,6 +448,7 @@ export const useKanbanStore = create<KanbanStoreState>()(
           isAuthModalOpen: false,
           isBindModalOpen: false,
           tasks: [],
+          boardOrder: null,
           syncState: {
             status: "synced",
             lastSyncedAt: new Date().toISOString(),
@@ -493,14 +513,18 @@ export const useKanbanStore = create<KanbanStoreState>()(
 
           unsubscribeAuth = subscribeToAuthState(async (session) => {
           if (session) {
+            const isSameUser = get().userSession.id === session.id;
             set({ userSession: session });
 
             // 資料庫為主：初次載入或重新整理時先拉取雲端最新資料（若在線）
             if (typeof navigator === "undefined" || navigator.onLine) {
               const cloudData = await syncEngine.fetchUserDataFromCloud(session.id);
               if (cloudData) {
-                set({
-                  boards: cloudData.boards && cloudData.boards.length > 0 ? cloudData.boards : INITIAL_BOARDS,
+                set((state) => ({
+                  ...adoptRemoteBoards(
+                    { boards: INITIAL_BOARDS, boardOrder: isSameUser ? state.boardOrder : null },
+                    cloudData
+                  ),
                   tasks: cloudData.tasks || [],
                   activeBoardId: cloudData.activeBoardId || (cloudData.boards && cloudData.boards[0]?.id) || get().activeBoardId,
                   syncState: {
@@ -508,7 +532,7 @@ export const useKanbanStore = create<KanbanStoreState>()(
                     lastSyncedAt: new Date().toISOString(),
                     isCloudConnected: true,
                   },
-                });
+                }));
               }
             } else {
               set((s) => ({
@@ -524,7 +548,7 @@ export const useKanbanStore = create<KanbanStoreState>()(
             syncEngine.subscribeToUserData(session.id, (remoteData) => {
               if (remoteData) {
                 set((state) => ({
-                  boards: remoteData.boards && remoteData.boards.length > 0 ? remoteData.boards : state.boards,
+                  ...adoptRemoteBoards(state, remoteData),
                   tasks: remoteData.tasks || [],
                   activeBoardId: remoteData.activeBoardId || state.activeBoardId,
                   syncState: {
@@ -645,7 +669,8 @@ export const useKanbanStore = create<KanbanStoreState>()(
           sentBoards,
           get().activeBoardId,
           sentDeletedTaskIds,
-          sentDeletedBoardIds
+          sentDeletedBoardIds,
+          get().boardOrder
         );
         set((state) => ({
           // Adopt the server-merged result so any newer data pulled in during
@@ -654,10 +679,13 @@ export const useKanbanStore = create<KanbanStoreState>()(
           tasks: result.tasks
             ? reconcileSyncedTasks(result.tasks, sentTasks, state.tasks, state.pendingDeletedTaskIds)
             : state.tasks,
-          boards:
-            result.boards && result.boards.length > 0
-              ? reconcileSyncedBoards(result.boards, sentBoards, state.boards, state.pendingDeletedBoardIds)
-              : state.boards,
+          ...adoptRemoteBoards(state, {
+            boards:
+              result.boards && result.boards.length > 0
+                ? reconcileSyncedBoards(result.boards, sentBoards, state.boards, state.pendingDeletedBoardIds)
+                : undefined,
+            boardOrder: result.boardOrder,
+          }),
           activeBoardId: result.activeBoardId || state.activeBoardId,
           pendingOfflineChanges: result.status === "synced" ? 0 : state.pendingOfflineChanges,
           // Once synced, the sent deletions are recorded in the cloud's own tombstone list, so this
@@ -775,6 +803,13 @@ export const useKanbanStore = create<KanbanStoreState>()(
             state.pendingDeletedTaskIds
           ),
         }));
+        get().triggerSync();
+      },
+
+      boardOrder: null,
+      reorderBoards: (orderedIds) => {
+        const boardOrder: BoardOrder = { ids: orderedIds, updatedAt: new Date().toISOString() };
+        set((state) => ({ boards: sortBoardsByOrder(state.boards, boardOrder), boardOrder }));
         get().triggerSync();
       },
 
@@ -2104,6 +2139,7 @@ export const useKanbanStore = create<KanbanStoreState>()(
       storage: createJSONStorage(() => safeLocalStorage),
       partialize: (state) => ({
         boards: state.boards,
+        boardOrder: state.boardOrder,
         activeBoardId: state.activeBoardId,
         tasks: state.tasks,
         inboxWidth: state.inboxWidth,
